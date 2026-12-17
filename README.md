@@ -12,7 +12,7 @@ confusion with the original Inter family and trademark.
 
 <br>
 
-[![Sample](misc/readme/intro.png)]()
+![Sample](misc/readme/intro.png)
 
 ## Family
 
@@ -32,6 +32,7 @@ Open Runde 2.0 contains nine weights, each with a true italic counterpart.
 
 Desktop TTF files are in [`src/desktop`](src/desktop). Matching WOFF2 files
 and ready-to-use CSS are in [`src/web`](src/web). Individual release proofs
+for every face are in [`proofs/v2`](proofs/v2).
 
 ## Questions
 
@@ -49,8 +50,8 @@ edges, and fails closed when a proposed outline cannot pass geometry checks.
 
 The release keeps Inter's glyph coverage, components, kerning, anchors, and
 OpenType layout features. Build provenance and checksums are recorded in
-[`src/export-manifest.json`](src/export-manifest.json); export details are in
-[`src/BUILD.md`](src/BUILD.md).
+[`src/export-manifest.json`](src/export-manifest.json), and the export and
+audit scripts are in [`tools`](tools).
 
 ## License
 
