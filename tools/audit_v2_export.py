@@ -31,6 +31,7 @@ TANGENT_SOLVER_TIERS = (
     "sparse-6",
     "full-4",
     "sparse-7",
+    "nearest-lattice",
 )
 WEIGHTS: Tuple[Tuple[int, str, int], ...] = (
     (100, "Thin", 2),
@@ -403,6 +404,32 @@ def main() -> int:
                     sum(solver_tiers.get(tier, -10_000) for tier in TANGENT_SOLVER_TIERS)
                     == record.get("glyphs_changed"),
                     f"{ttf_path.name}: tangent solver-tier accounting",
+                    errors,
+                )
+                nearest_fallbacks = record.get("nearest_lattice_fallback_glyphs", [])
+                cmap = font.getBestCmap()
+                regression_glyphs = {cmap[ord(ch)] for ch in ("e", "c", "s")}
+                expect(
+                    isinstance(nearest_fallbacks, list)
+                    and len(nearest_fallbacks) == len(set(nearest_fallbacks))
+                    and len(nearest_fallbacks) == solver_tiers.get("nearest-lattice", 0)
+                    and all(
+                        isinstance(glyph_name, str) and glyph_name in font["glyf"]
+                        for glyph_name in nearest_fallbacks
+                    )
+                    and not regression_glyphs.intersection(nearest_fallbacks),
+                    f"{ttf_path.name}: nearest-lattice fallback records",
+                    errors,
+                )
+                ascii_and_mark_glyphs = {
+                    cmap[cp] for cp in range(33, 127) if cp in cmap
+                } | {"uni0302", "uni030C"}
+                reverted_ascii = sorted(
+                    ascii_and_mark_glyphs.intersection(record.get("reverted_glyphs", []))
+                )
+                expect(
+                    not reverted_ascii,
+                    f"{ttf_path.name}: reverted ASCII/diacritic glyphs {reverted_ascii}",
                     errors,
                 )
                 regression = record.get("tangent_regression_joins", {})

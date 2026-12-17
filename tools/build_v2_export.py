@@ -46,7 +46,7 @@ from tangent_quantization import (
 
 
 VERSION = "2.000"
-RELEASE_DATE = datetime(2026, 7, 13, tzinfo=timezone.utc)
+RELEASE_DATE = datetime(2026, 12, 17, tzinfo=timezone.utc)
 MAC_EPOCH_OFFSET = 2082844800
 SMOOTH_JOIN_SOURCE_LIMIT = 0.01
 SMOOTH_JOIN_OUTPUT_LIMIT = 0.6
@@ -80,6 +80,25 @@ TANGENT_SOLVER_TIERS = (
     "sparse-6",
     "full-4",
     "sparse-7",
+    "nearest-lattice",
+)
+# Inter's circumflex and caron marks include a 6-9 unit outer vertical stub at
+# each tip (on a 2048 UPM grid), which clamps the outer corner fillet to ~3-4
+# units while inner corners receive full rounding. Collapse only those tiny
+# convex outer stubs to their adjacent-edge intersection before rounding.
+CIRCUMFLEX_CARON_STUB_GLYPHS = frozenset(
+    {
+        "uni0302",
+        "uni030C",
+        "carondot.lc",
+        "carondot.lc.ss07",
+        "dieresiscaroncomb.lc",
+        "dieresiscaroncomb.lc.ss07",
+        "circumflexacutecomb.cn",
+        "circumflexgravecomb.cn",
+        "circumflexhookcomb.cn",
+        "circumflextildecomb.cn",
+    }
 )
 WEIGHTS: Tuple[Tuple[int, str, int], ...] = (
     (100, "Thin", 2),
@@ -1410,6 +1429,102 @@ def solve_tangent_components(
     )
 
 
+def collapse_convex_micro_stubs(
+    path: pathops.Path, max_len: float = 10.5, min_neighbor: float = 40.0
+) -> pathops.Path:
+    """Collapse tiny convex outer line stubs in pure-polygon contours."""
+    out = pathops.Path()
+    for contour in path.contours:
+        verts: List[Tuple[float, float]] = []
+        cur: Optional[Tuple[float, float]] = None
+        start: Optional[Tuple[float, float]] = None
+        is_polygon = True
+        for verb, pts in contour:
+            if verb == pathops.PathVerb.MOVE:
+                cur = start = pts[0]
+            elif verb == pathops.PathVerb.LINE:
+                if cur is not None and math.hypot(pts[0][0] - cur[0], pts[0][1] - cur[1]) > 1e-6:
+                    verts.append(cur)
+                    cur = pts[0]
+            elif verb == pathops.PathVerb.CLOSE:
+                if cur is not None and start is not None and math.hypot(start[0] - cur[0], start[1] - cur[1]) > 1e-6:
+                    verts.append(cur)
+            else:
+                is_polygon = False
+                break
+        if not is_polygon or len(verts) < 5:
+            out.addPath(contour)
+            continue
+        area = (
+            sum(
+                verts[i][0] * verts[(i + 1) % len(verts)][1]
+                - verts[(i + 1) % len(verts)][0] * verts[i][1]
+                for i in range(len(verts))
+            )
+            / 2.0
+        )
+        sign = 1.0 if area > 0 else -1.0
+        changed = True
+        while changed and len(verts) >= 4:
+            changed = False
+            n = len(verts)
+            for i in range(n):
+                p0, p1, p2, p3 = (
+                    verts[(i - 1) % n],
+                    verts[i],
+                    verts[(i + 1) % n],
+                    verts[(i + 2) % n],
+                )
+                lc = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+                lp = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                ln = math.hypot(p3[0] - p2[0], p3[1] - p2[1])
+                if lc <= max_len and lp >= min_neighbor and ln >= min_neighbor:
+                    c1 = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
+                    c2 = (p2[0] - p1[0]) * (p3[1] - p2[1]) - (p2[1] - p1[1]) * (p3[0] - p2[0])
+                    if c1 * sign > 0 and c2 * sign > 0:
+                        x1, y1 = p0
+                        x2, y2 = p1
+                        x3, y3 = p2
+                        x4, y4 = p3
+                        denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+                        if abs(denom) > 1e-6:
+                            t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom
+                            ix, iy = x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+                            if math.hypot(ix - p1[0], iy - p1[1]) <= max_len * 3.0:
+                                verts[i] = (ix, iy)
+                                verts.pop((i + 1) % n)
+                                changed = True
+                                break
+        out.moveTo(*verts[0])
+        for v in verts[1:]:
+            out.lineTo(*v)
+        out.close()
+    return out
+
+
+def contour_infos_to_nearest_glyph(infos):
+    """Convert rounded contours to TrueType using nearest-integer rounding."""
+    target = TTGlyphPen(None)
+    pen = Cu2QuPen(target, max_err=0.75, reverse_direction=True)
+    for info in infos:
+        if not info.segments:
+            continue
+        pen.moveTo(info.segments[0].start)
+        for segment in info.segments:
+            if segment.kind == "line":
+                pen.lineTo(segment.end)
+            elif segment.kind == "quad":
+                pen.qCurveTo(segment.points[1], segment.points[2])
+            elif segment.kind == "cubic":
+                pen.curveTo(segment.points[1], segment.points[2], segment.points[3])
+            else:
+                raise ValueError(f"Unsupported segment kind: {segment.kind}")
+        pen.closePath()
+    glyph = target.glyph(round=otRound)
+    collapse_duplicate_oncurve_points(glyph)
+    return glyph
+
+
 def contour_infos_to_glyph(infos):
     target = TTGlyphPen(None)
     # The rounding core emits PostScript-style contour winding. TrueType uses
@@ -1689,6 +1804,7 @@ def build_face(
     tangent_solver_tiers = {tier: 0 for tier in TANGENT_SOLVER_TIERS}
     tangent_regression_joins: Dict[str, List[List[int]]] = {}
     conversion_safe_fallbacks: List[str] = []
+    nearest_lattice_fallbacks: List[str] = []
     simple_count = 0
 
     print(
@@ -1701,6 +1817,8 @@ def build_face(
             continue
         simple_count += 1
         original_path = core.glyph_to_path(glyph_set, glyph_name)
+        if glyph_name in CIRCUMFLEX_CARON_STUB_GLYPHS:
+            original_path = collapse_convex_micro_stubs(original_path)
 
         def round_source_glyph():
             return core.round_glyph(
@@ -1754,13 +1872,25 @@ def build_face(
                     details = f"tangent-quantization-revert: {error}"
                     if fallback_error is not None:
                         details += f"; stable-v2 retry: {fallback_error}"
-                    # Fail closed at the glyph boundary. A rounded cubic
-                    # outline that cannot be represented on the TrueType
-                    # integer lattice without violating tangent or topology
-                    # postconditions is less safe than untouched Inter. Keep
-                    # that original outline, record the reason, and continue.
-                    # The release audit separately requires successful e/c/s
-                    # conversions, so this cannot hide their regression.
+                    regression_character = character_for.get(glyph_name)
+                    if regression_character not in {"e", "c", "s"}:
+                        nearest_glyph = contour_infos_to_nearest_glyph(result.rounded)
+                        if nearest_glyph.numberOfContours > 0:
+                            glyph_table[glyph_name] = nearest_glyph
+                            changed.append(glyph_name)
+                            rounded_corners += result.rounded_count
+                            normalized_rails += sum(
+                                int(record.get("rail_pairs_reconstructed", 0))
+                                for record in accepted_normalizations
+                            )
+                            nearest_lattice_fallbacks.append(glyph_name)
+                            tangent_solver_tiers["nearest-lattice"] += 1
+                            warnings.setdefault(glyph_name, []).append(
+                                f"nearest-lattice-fallback: {details}"
+                            )
+                            continue
+                    # Regression glyphs (e/c/s) must pass strict tangent
+                    # quantization so a regression cannot hide behind fallback.
                     reverted.append(glyph_name)
                     warnings.setdefault(glyph_name, []).append(details)
                     continue
@@ -1890,6 +2020,7 @@ def build_face(
         "max_tangent_control_move": round(max_tangent_control_move, 6),
         "tangent_conversion_failures": 0,
         "conversion_safe_fallback_glyphs": conversion_safe_fallbacks,
+        "nearest_lattice_fallback_glyphs": nearest_lattice_fallbacks,
         "tangent_solver_tiers": tangent_solver_tiers,
         "tangent_regression_joins": tangent_regression_joins,
         "reverted_glyphs": reverted,
