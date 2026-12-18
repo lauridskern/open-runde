@@ -15,7 +15,7 @@
     700,
     900
   ],
-  "builder_sha256": "1cd449e5f4cbc121c00698bef409f273a4b1d01f41a1cf9c4aa235c70f589fe9",
+  "builder_sha256": "c3882f19c965086f718fa4d40419cba666efb39a651d6d464d3d95f819091033",
   "css": "src/web/open-runde-variable.css",
   "css_sha256": "b8e3d49e0f2b021311bd151a0d93c0536e56be45ffe052110ad4955f9e0ff196",
   "proof": "proofs/v2/diagnostics/variable-interpolation.png",

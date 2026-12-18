@@ -171,13 +171,6 @@ def seg_len(seg: Tuple) -> float:
     return total
 
 
-def to_quad(seg: Tuple) -> Tuple:
-    if seg[0] == "Q":
-        return seg
-    p0, p1 = seg[1], seg[2]
-    return ("Q", p0, ((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5), p1)
-
-
 def contour_bbox_area(segs: Sequence[Tuple]) -> Tuple[Tuple[float, float, float, float], float, Tuple[float, float]]:
     pts = [seg_eval(s, k) for s in segs for k in (0.0, 0.5)]
     xs = [p[0] for p in pts]
@@ -305,15 +298,6 @@ class ArcContour:
             _, _, pt, _ = self.eval_u(u0)
             out = [("L", pt, pt)]
         return out
-
-
-def resample_subpath_to_k(segs: Sequence[Tuple], k: int) -> List[Tuple]:
-    out = list(segs)
-    while len(out) < k:
-        best_i = max(range(len(out)), key=lambda i: seg_len(out[i]))
-        left, right = seg_split(out[best_i], 0.5)
-        out[best_i : best_i + 1] = [left, right]
-    return out
 
 
 def align_contour_pair(ac_ref: ArcContour, ac_tgt: ArcContour) -> float:
@@ -1269,7 +1253,9 @@ def write_variable_css() -> Path:
     return css_path
 
 
-def render_variable_proof(roman_ttf: Path, italic_ttf: Path, output_path: Path) -> None:
+def render_variable_proof(
+    roman_ttf: Path, italic_ttf: Path, output_path: Path, master_ws: Sequence[int]
+) -> None:
     """Render upright and italic variable fonts across master and interpolated weights."""
     import tempfile
 
@@ -1299,7 +1285,7 @@ def render_variable_proof(roman_ttf: Path, italic_ttf: Path, output_path: Path) 
             ry = 152 + idx * row_h
             if idx > 0:
                 draw.line([(72 * ss, ry * ss), ((width - 72) * ss, ry * ss)], fill="#f1f5f9", width=2)
-            tag = "master" if w in DEFAULT_MASTERS else "interp"
+            tag = "master" if w in master_ws else "interp"
             draw.text((72 * ss, (ry + 16) * ss), f"wght {w} ({tag})", fill="#64748b", font=label_font)
             for col_idx, vf_path in enumerate((roman_ttf, italic_ttf)):
                 inst = instantiateVariableFont(TTFont(vf_path), {"wght": float(w)}, inplace=False)
@@ -1333,7 +1319,12 @@ def main() -> int:
     italic_rec = build_variable_face(args.italic_font, True, master_ws, args.jobs)
     css_path = write_variable_css()
     proof_path = PROOFS / "diagnostics" / "variable-interpolation.png"
-    render_variable_proof(DESKTOP / "OpenRundeVariable.ttf", DESKTOP / "OpenRundeVariable-Italic.ttf", proof_path)
+    render_variable_proof(
+        DESKTOP / "OpenRundeVariable.ttf",
+        DESKTOP / "OpenRundeVariable-Italic.ttf",
+        proof_path,
+        master_ws,
+    )
 
     manifest = {
         "family": "Open Runde Variable",
