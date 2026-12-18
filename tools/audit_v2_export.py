@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
 from PIL import Image
 
 
@@ -20,6 +21,8 @@ WEB = ROOT / "src" / "web"
 PROOFS = ROOT / "proofs" / "v2"
 WINDING_PROOF = PROOFS / "diagnostics" / "winding-overlaps.png"
 TERMINAL_PROOF = PROOFS / "diagnostics" / "heavy-terminals.png"
+VARIABLE_PROOF = PROOFS / "diagnostics" / "variable-interpolation.png"
+VARIABLE_FACES = ("OpenRundeVariable", "OpenRundeVariable-Italic")
 ALGORITHM = "openrunde-reference-fit-v11-family-support-intersection-unfillet"
 TANGENT_SOLVER_TIERS = (
     "locked",
@@ -468,8 +471,12 @@ def main() -> int:
     expect(all(order == italic_orders[0] for order in italic_orders[1:]), "italic glyph orders differ", errors)
     expect(len(source_hashes[False]) == 1, "upright source hashes differ", errors)
     expect(len(source_hashes[True]) == 1, "italic source hashes differ", errors)
-    expected_ttf_files = {f"{postscript}.ttf" for postscript in expected_ps}
-    expected_woff2_files = {f"{postscript}.woff2" for postscript in expected_ps}
+    expected_ttf_files = {f"{postscript}.ttf" for postscript in expected_ps} | {
+        f"{name}.ttf" for name in VARIABLE_FACES
+    }
+    expected_woff2_files = {f"{postscript}.woff2" for postscript in expected_ps} | {
+        f"{name}.woff2" for name in VARIABLE_FACES
+    }
     expected_proof_files = {f"{postscript}.png" for postscript in expected_ps}
     expect(
         {path.name for path in DESKTOP.iterdir() if path.is_file()}
@@ -479,7 +486,7 @@ def main() -> int:
     )
     expect(
         {path.name for path in WEB.iterdir() if path.is_file()}
-        == expected_woff2_files | {"open-runde.css"},
+        == expected_woff2_files | {"open-runde.css", "open-runde-variable.css"},
         "web release file set",
         errors,
     )
@@ -504,7 +511,11 @@ def main() -> int:
     diagnostic_files = {
         path.name for path in (PROOFS / "diagnostics").glob("*") if path.is_file()
     }
-    expect(diagnostic_files == expected_diagnostic_names, "diagnostic proof file set", errors)
+    expect(
+        diagnostic_files == expected_diagnostic_names | {"variable-interpolation.png"},
+        "diagnostic proof file set",
+        errors,
+    )
     for filename in expected_diagnostic_names:
         path = PROOFS / "diagnostics" / filename
         record = diagnostics.get(filename, {})
@@ -528,13 +539,105 @@ def main() -> int:
     for postscript in expected_ps:
         expect(f'{postscript}.woff2' in css, f"CSS missing {postscript}", errors)
 
+    # Validate variable fonts (Upright + Italic), CSS, proof, and manifest
+    var_manifest_path = ROOT / "src" / "variable-manifest.json"
+    expect(var_manifest_path.exists(), "missing variable-manifest.json", errors)
+    if var_manifest_path.exists():
+        vman = json.loads(var_manifest_path.read_text())
+        expect(vman.get("family") == "Open Runde Variable", "variable manifest family", errors)
+        expect(vman.get("version") == "2.000", "variable manifest version", errors)
+        expect(
+            vman.get("builder_sha256") == sha256(ROOT / "tools" / "build_v2_variable.py"),
+            "variable builder fingerprint",
+            errors,
+        )
+        vcss_path = WEB / "open-runde-variable.css"
+        expect(vcss_path.exists(), "missing open-runde-variable.css", errors)
+        if vcss_path.exists():
+            vcss = vcss_path.read_text()
+            expect(vcss.count("@font-face") == 2, "variable CSS face count", errors)
+            expect(vman.get("css_sha256") == sha256(vcss_path), "variable CSS SHA", errors)
+            for vname in VARIABLE_FACES:
+                expect(f"{vname}.woff2" in vcss, f"variable CSS missing {vname}", errors)
+        expect(VARIABLE_PROOF.exists(), "missing variable interpolation proof", errors)
+        if VARIABLE_PROOF.exists():
+            expect(vman.get("proof_sha256") == sha256(VARIABLE_PROOF), "variable proof SHA", errors)
+            with Image.open(VARIABLE_PROOF) as vproof:
+                expect(vproof.size == (2600, 2100), "variable proof dimensions", errors)
+                expect(vproof.mode == "RGB", "variable proof color mode", errors)
+        vfaces = {f.get("postscript"): f for f in vman.get("faces", []) if isinstance(f, dict)}
+        for italic, vname in ((False, "OpenRundeVariable"), (True, "OpenRundeVariable-Italic")):
+            vttf = DESKTOP / f"{vname}.ttf"
+            vweb = WEB / f"{vname}.woff2"
+            expect(vttf.exists(), f"missing {vttf}", errors)
+            expect(vweb.exists(), f"missing {vweb}", errors)
+            if not vttf.exists() or not vweb.exists():
+                continue
+            vf = TTFont(vttf, recalcTimestamp=False)
+            vw = TTFont(vweb, recalcTimestamp=False)
+            vname_tbl = vf["name"]
+            vos2 = vf["OS/2"]
+            expect(vname_tbl.getDebugName(1) == "Open Runde Variable", f"{vttf.name}: name ID 1", errors)
+            expect(vname_tbl.getDebugName(2) == ("Italic" if italic else "Regular"), f"{vttf.name}: name ID 2", errors)
+            expect(vname_tbl.getDebugName(5) == "Version 2.000", f"{vttf.name}: version name", errors)
+            expect(vname_tbl.getDebugName(6) == vname, f"{vttf.name}: PostScript name", errors)
+            expect(vname_tbl.getDebugName(7) is None, f"{vttf.name}: unexpected trademark", errors)
+            expect("Laurids Kern" in (vname_tbl.getDebugName(0) or ""), f"{vttf.name}: modifier copyright", errors)
+            expect("SIL Open Font License" in (vname_tbl.getDebugName(13) or ""), f"{vttf.name}: license", errors)
+            expect(vos2.usWeightClass == 400, f"{vttf.name}: default weight class", errors)
+            expect(vos2.fsType == 0, f"{vttf.name}: embedding flags", errors)
+            expect(vf["head"].fontRevision == 2.0, f"{vttf.name}: head version", errors)
+            expect(
+                all(tag in vf for tag in ("fvar", "gvar", "avar", "HVAR", "MVAR", "STAT", "GDEF", "GPOS", "GSUB")),
+                f"{vttf.name}: variable/layout tables",
+                errors,
+            )
+            axes = vf["fvar"].axes
+            expect(
+                len(axes) == 1
+                and axes[0].axisTag == "wght"
+                and axes[0].minValue == 100.0
+                and axes[0].defaultValue == 400.0
+                and axes[0].maxValue == 900.0,
+                f"{vttf.name}: fvar wght axis",
+                errors,
+            )
+            expect(len(vf["fvar"].instances) == 9, f"{vttf.name}: fvar named instances", errors)
+            expect(len(vf.getGlyphOrder()) == (2901 if italic else 2937), f"{vttf.name}: glyph count", errors)
+            expect(PROOF_CHARACTERS.issubset({chr(cp) for cp in vf.getBestCmap()}), f"{vttf.name}: proof coverage", errors)
+            expect(vw.flavor == "woff2", f"{vweb.name}: flavor", errors)
+            expect(set(vw.keys()) == set(vf.keys()), f"{vweb.name}: table parity", errors)
+            # Check clockwise outer contours at default and representative intermediate weights
+            for check_w in (150.0, 400.0, 650.0, 850.0):
+                inst = vf if check_w == 400.0 else instantiateVariableFont(TTFont(vttf), {"wght": check_w}, inplace=False)
+                bad_cw = [
+                    gn
+                    for gn in inst.getGlyphOrder()
+                    if not inst["glyf"][gn].isComposite()
+                    and inst["glyf"][gn].numberOfContours > 0
+                    and dominant_contour_area(inst, gn) >= 0
+                ]
+                expect(not bad_cw, f"{vttf.name} (wght={int(check_w)}): non-clockwise outer contours {bad_cw[:5]}", errors)
+            vrec = vfaces.get(vname)
+            expect(vrec is not None, f"{vttf.name}: variable manifest record", errors)
+            if vrec:
+                expect(vrec.get("ttf_sha256") == sha256(vttf), f"{vttf.name}: manifest SHA", errors)
+                expect(vrec.get("woff2_sha256") == sha256(vweb), f"{vweb.name}: manifest SHA", errors)
+                vcmap = vf.getBestCmap()
+                ascii_gns = {vcmap[cp] for cp in range(33, 127) if cp in vcmap}
+                expect(
+                    not ascii_gns.intersection(vrec.get("inter_fallback_glyphs", [])),
+                    f"{vttf.name}: ASCII glyph in inter_fallback_glyphs",
+                    errors,
+                )
+
     if errors:
         print(f"FAILED: {len(errors)} issue(s)")
         for error in errors:
             print(f"- {error}")
         return 1
-    print("PASS: 18 TTFs, 18 WOFF2 files, and 18 proofs validated")
-    print("PASS: metadata, style linking, winding, coverage, tables, hashes, proofs, and CSS validated")
+    print("PASS: 18 static TTFs/WOFF2s, 2 variable TTFs/WOFF2s, and 18+3 proofs validated")
+    print("PASS: metadata, style linking, winding, interpolation, coverage, tables, hashes, proofs, and CSS validated")
     return 0
 
 

@@ -21,6 +21,8 @@ Version 2.000 - 2026-12-17
   embedding metadata.
 - Changed the canonical desktop export to TrueType and regenerated WOFF2 files,
   removing legacy OTF and WOFF1 files and renaming Semibold to SemiBold.
+- Added Upright and Italic variable fonts (OpenRundeVariable, wght 100-900) in
+  TTF and WOFF2 formats with ready-to-use variable CSS.
 - Added an individual full-character proof for every family member.
 - Removed the obsolete four-file Glyphs source directory.
 
