@@ -1,0 +1,18 @@
+/* Open Runde 2.000 variable web family (wght 100-900) */
+@font-face {
+  font-family: "Open Runde Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("OpenRundeVariable.woff2") format("woff2-variations"),
+       url("OpenRundeVariable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Open Runde Variable";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("OpenRundeVariable-Italic.woff2") format("woff2-variations"),
+       url("OpenRundeVariable-Italic.woff2") format("woff2");
+}

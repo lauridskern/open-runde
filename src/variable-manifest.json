@@ -1,0 +1,82 @@
+{
+  "family": "Open Runde Variable",
+  "version": "2.000",
+  "axis": {
+    "tag": "wght",
+    "min": 100,
+    "default": 400,
+    "max": 900
+  },
+  "optical_size": 14,
+  "masters": [
+    100,
+    300,
+    400,
+    700,
+    900
+  ],
+  "builder_sha256": "c3882f19c965086f718fa4d40419cba666efb39a651d6d464d3d95f819091033",
+  "css": "src/web/open-runde-variable.css",
+  "css_sha256": "b8e3d49e0f2b021311bd151a0d93c0536e56be45ffe052110ad4955f9e0ff196",
+  "proof": "proofs/v2/diagnostics/variable-interpolation.png",
+  "proof_sha256": "6bc05e5e20b34f6861c1a9ca670ba47d205f537d4c789368998cca91a2d73e45",
+  "faces": [
+    {
+      "style": "Regular",
+      "family": "Open Runde Variable",
+      "postscript": "OpenRundeVariable",
+      "source": "InterVariable.ttf",
+      "source_sha256": "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf",
+      "masters": [
+        100,
+        300,
+        400,
+        700,
+        900
+      ],
+      "glyphs": 2937,
+      "simple_glyphs": 1034,
+      "harmonized_glyphs": 1030,
+      "inter_fallback_glyphs": [
+        "pi",
+        "uni0181",
+        "uni026C.ss02",
+        "uni213B"
+      ],
+      "ttf": "src/desktop/OpenRundeVariable.ttf",
+      "ttf_sha256": "8b1c54ae93e0ac974145231de2af37f38d7ef2b1346f6afe0e5377da18e8e26a",
+      "woff2": "src/web/OpenRundeVariable.woff2",
+      "woff2_sha256": "2c43759a96c333280f7aa8ec5f570bab34616cb412e30357582f741fb979ab94"
+    },
+    {
+      "style": "Italic",
+      "family": "Open Runde Variable",
+      "postscript": "OpenRundeVariable-Italic",
+      "source": "InterVariable-Italic.woff2",
+      "source_sha256": "e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a",
+      "masters": [
+        100,
+        300,
+        400,
+        700,
+        900
+      ],
+      "glyphs": 2901,
+      "simple_glyphs": 1033,
+      "harmonized_glyphs": 1026,
+      "inter_fallback_glyphs": [
+        "pi",
+        "ringacute.lc",
+        "uni0181",
+        "uni018A",
+        "uni01A4",
+        "uni026C.ss02",
+        "uni213B"
+      ],
+      "ttf": "src/desktop/OpenRundeVariable-Italic.ttf",
+      "ttf_sha256": "4a5ec0f091ec5360952539240fc10d53fe4ba2324e02a6f8dabde17f2b60cbe5",
+      "woff2": "src/web/OpenRundeVariable-Italic.woff2",
+      "woff2_sha256": "3f474b111d59a3349a96118d96b1be884fbc752c9bfb3755cbb75e7b39c23bad"
+    }
+  ]
+}
