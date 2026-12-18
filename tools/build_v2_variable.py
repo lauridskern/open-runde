@@ -565,6 +565,166 @@ def union_overlapping_glyph(font: TTFont, glyph_name: str) -> List[List[Tuple]]:
     return fixed
 
 
+def solve_tridiagonal(a: Sequence[float], b: Sequence[float], c: Sequence[float], d: Sequence[float]) -> List[float]:
+    """Solve tridiagonal system a[i]*x[i-1] + b[i]*x[i] + c[i]*x[i+1] = d[i]."""
+    n = len(d)
+    if n == 1:
+        return [d[0] / b[0]]
+    cp = [0.0] * n
+    dp = [0.0] * n
+    cp[0] = c[0] / b[0]
+    dp[0] = d[0] / b[0]
+    for i in range(1, n):
+        denom = b[i] - a[i] * cp[i - 1]
+        cp[i] = c[i] / denom if i < n - 1 else 0.0
+        dp[i] = (d[i] - a[i] * dp[i - 1]) / denom
+    x = [0.0] * n
+    x[-1] = dp[-1]
+    for i in range(n - 2, -1, -1):
+        x[i] = dp[i] - cp[i] * x[i + 1]
+    return x
+
+
+def eval_subpath_at_fracs(segs: Sequence[Tuple], fracs: Sequence[float]) -> List[Tuple[float, float]]:
+    """Evaluate a subpath (list of L/Q segments) at normalized arc-length fractions in [0, 1]."""
+    lens = [seg_len(s) for s in segs]
+    total = sum(lens)
+    if total < 1e-6:
+        pt = segs[0][1]
+        return [pt for _ in fracs]
+    cum = [0.0]
+    for length in lens:
+        cum.append(cum[-1] + length)
+    pts: List[Tuple[float, float]] = []
+    for f in fracs:
+        target = max(0.0, min(1.0, f)) * total
+        lo, hi = 0, len(segs) - 1
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if cum[mid + 1] < target:
+                lo = mid + 1
+            else:
+                hi = mid
+        length = lens[lo]
+        t = (target - cum[lo]) / length if length > 1e-9 else 0.0
+        pts.append(seg_eval(segs[lo], max(0.0, min(1.0, t))))
+    return pts
+
+
+def fit_bspline_quad_controls(segs: Sequence[Tuple], k: int) -> Tuple[List[Tuple[float, float]], float]:
+    """Fit a k-segment C1 quadratic B-spline (implied interior on-curve midpoints) to segs.
+
+    Returns (off_curve_controls[0..k-1], max_fitting_error_units).
+    Because interior on-curve points are implied midpoints of consecutive off-curve
+    controls, every interior join is mathematically C1-smooth (0 deg kink) at every
+    interpolated variable-font weight.
+    """
+    p0 = segs[0][1]
+    pk = segs[-1][-1]
+    mid_fracs = [(j + 0.5) / k for j in range(k)]
+    ys = eval_subpath_at_fracs(segs, mid_fracs)
+    if k == 1:
+        q0 = (2.0 * ys[0][0] - 0.5 * (p0[0] + pk[0]), 2.0 * ys[0][1] - 0.5 * (p0[1] + pk[1]))
+        qs = [q0]
+    else:
+        a = [0.0] + [0.125] * (k - 1)
+        b = [0.625] + [0.75] * (k - 2) + [0.625]
+        c = [0.125] * (k - 1) + [0.0]
+        dx = [y[0] for y in ys]
+        dy = [y[1] for y in ys]
+        dx[0] -= 0.25 * p0[0]
+        dy[0] -= 0.25 * p0[1]
+        dx[-1] -= 0.25 * pk[0]
+        dy[-1] -= 0.25 * pk[1]
+        qx = solve_tridiagonal(a, b, c, dx)
+        qy = solve_tridiagonal(a, b, c, dy)
+        qs = list(zip(qx, qy))
+
+    # Measure max error against original subpath at 3 samples per segment
+    check_fracs = [(j + s) / k for j in range(k) for s in (0.25, 0.5, 0.75)]
+    ref_pts = eval_subpath_at_fracs(segs, check_fracs)
+    max_err = 0.0
+    for j in range(k):
+        m_prev = p0 if j == 0 else ((qs[j - 1][0] + qs[j][0]) * 0.5, (qs[j - 1][1] + qs[j][1]) * 0.5)
+        m_next = pk if j == k - 1 else ((qs[j][0] + qs[j + 1][0]) * 0.5, (qs[j][1] + qs[j + 1][1]) * 0.5)
+        q_seg = ("Q", m_prev, qs[j], m_next)
+        for si, s in enumerate((0.25, 0.5, 0.75)):
+            fp = seg_eval(q_seg, s)
+            rp = ref_pts[j * 3 + si]
+            err = math.hypot(fp[0] - rp[0], fp[1] - rp[1])
+            if err > max_err:
+                max_err = err
+    return qs, max_err
+
+
+def subpath_is_straight(segs: Sequence[Tuple], tol: float = 0.5) -> bool:
+    p0 = segs[0][1]
+    p1 = segs[-1][-1]
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        return True
+    for s in segs:
+        for t in (0.25, 0.5, 0.75, 1.0):
+            pt = seg_eval(s, t)
+            dist = abs((pt[0] - p0[0]) * dy - (pt[1] - p0[1]) * dx) / length
+            if dist > tol:
+                return False
+    return True
+
+
+def fit_harmonized_spans(
+    spans_by_w: Dict[int, List[Tuple]], present_ws: Sequence[int]
+) -> Dict[int, List[Tuple]]:
+    """Represent a landmark-to-landmark span compatibly across present_ws.
+
+    Returns either a single ("L", p0, p1) if straight in all weights, or a
+    ("BSPLINE", p0, [q0..q_{k-1}], pk) whose interior on-curve points are implied
+    midpoints (guaranteed C1 smooth at every interpolated weight).
+    """
+    if all(subpath_is_straight(spans_by_w[w]) for w in present_ws):
+        return {w: [("L", spans_by_w[w][0][1], spans_by_w[w][-1][-1])] for w in present_ws}
+    k = max(1, min(4, max(len(spans_by_w[w]) for w in present_ws)))
+    best_qs: Dict[int, List[Tuple[float, float]]] = {}
+    while True:
+        worst_err = 0.0
+        cur_qs: Dict[int, List[Tuple[float, float]]] = {}
+        for w in present_ws:
+            qs, err = fit_bspline_quad_controls(spans_by_w[w], k)
+            cur_qs[w] = qs
+            if err > worst_err:
+                worst_err = err
+        best_qs = cur_qs
+        if worst_err <= 0.65 or k >= 12:
+            break
+        k += 1
+    return {
+        w: [("BSPLINE", spans_by_w[w][0][1], best_qs[w], spans_by_w[w][-1][-1])]
+        for w in present_ws
+    }
+
+
+def bspline_area(items: Sequence[Tuple]) -> float:
+    """Approximate signed area of a contour made of L and BSPLINE items."""
+    pts: List[Tuple[float, float]] = []
+    for item in items:
+        if item[0] == "L":
+            pts.append(item[1])
+        else:
+            p0, qs, pk = item[1], item[2], item[3]
+            k = len(qs)
+            for j in range(k):
+                m_prev = p0 if j == 0 else ((qs[j - 1][0] + qs[j][0]) * 0.5, (qs[j - 1][1] + qs[j][1]) * 0.5)
+                m_next = pk if j == k - 1 else ((qs[j][0] + qs[j + 1][0]) * 0.5, (qs[j][1] + qs[j + 1][1]) * 0.5)
+                q_seg = ("Q", m_prev, qs[j], m_next)
+                pts.append(m_prev)
+                pts.append(seg_eval(q_seg, 0.5))
+    n = len(pts)
+    if n < 3:
+        return 0.0
+    return sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n)) * 0.5
+
+
 def harmonize_contour_across_weights(
     ordered_by_w: Dict[int, Optional[List[Tuple]]], ws: Sequence[int]
 ) -> Dict[int, List[Tuple]]:
@@ -579,16 +739,13 @@ def harmonize_contour_across_weights(
 
     def build_for_us(us_map: Dict[int, List[float]]) -> Dict[int, List[Tuple]]:
         m = len(lms)
-        csegs = {w: [] for w in present_ws}
+        csegs: Dict[int, List[Tuple]] = {w: [] for w in present_ws}
         for j in range(m):
             jn = (j + 1) % m
             spans = {w: acs[w].extract_subpath(us_map[w][j], us_map[w][jn]) for w in present_ws}
-            mk = max(len(sp) for sp in spans.values())
-            res = {w: resample_subpath_to_k(spans[w], mk) for w in present_ws}
-            for t in range(mk):
-                any_q = any(res[w][t][0] == "Q" for w in present_ws)
-                for w in present_ws:
-                    csegs[w].append(to_quad(res[w][t]) if any_q else res[w][t])
+            fitted = fit_harmonized_spans(spans, present_ws)
+            for w in present_ws:
+                csegs[w].extend(fitted[w])
         return csegs
 
     us = {ref_w: lms}
@@ -602,7 +759,7 @@ def harmonize_contour_across_weights(
     bad = False
     for w in present_ws:
         orig_a = acs[w].area
-        _, new_a, _ = contour_bbox_area(csegs[w])
+        new_a = bspline_area(csegs[w])
         if abs(orig_a) > 100.0 and abs(new_a - orig_a) / abs(orig_a) > 0.03:
             bad = True
             break
@@ -624,7 +781,10 @@ def harmonize_contour_across_weights(
         nearest_w = min(present_ws, key=lambda pw: abs(pw - w))
         cx, cy = acs[nearest_w].centroid
         pt = (cx, cy)
-        csegs[w] = [("Q", pt, pt, pt) if s[0] == "Q" else ("L", pt, pt) for s in template]
+        csegs[w] = [
+            ("BSPLINE", pt, [pt] * len(s[2]), pt) if s[0] == "BSPLINE" else ("L", pt, pt)
+            for s in template
+        ]
     return csegs
 
 
@@ -744,7 +904,7 @@ def harmonize_glyph_task(args):
 def contours_to_compact_glyfs(
     harm_by_w: Dict[int, List[List[Tuple]]], master_ws: Sequence[int]
 ) -> Dict[int, Glyph]:
-    """Build compatible TrueType Glyphs with implied on-curve midpoint compaction across all masters."""
+    """Build compatible TrueType Glyphs from L + C1-BSPLINE items with implied midpoints."""
     ws = list(master_ws)
     n_contours = len(harm_by_w[ws[0]])
     coords_by_w: Dict[int, List[Tuple[int, int]]] = {w: [] for w in ws}
@@ -752,25 +912,26 @@ def contours_to_compact_glyfs(
     ends_shared: List[int] = []
 
     for ci in range(n_contours):
-        # Raw (coord, flag) lists per weight for this contour
         raw_pts: Dict[int, List[Tuple[int, int]]] = {w: [] for w in ws}
         raw_flags: List[int] = []
-        segs0 = harm_by_w[ws[0]][ci]
-        for seg_idx, s0 in enumerate(segs0):
-            if s0[0] == "L":
+        items0 = harm_by_w[ws[0]][ci]
+        for idx, item0 in enumerate(items0):
+            if item0[0] == "L":
                 raw_flags.append(1)
                 for w in ws:
-                    s = harm_by_w[w][ci][seg_idx]
-                    raw_pts[w].append((round(s[1][0]), round(s[1][1])))
+                    pt = harm_by_w[w][ci][idx][1]
+                    raw_pts[w].append((round(pt[0]), round(pt[1])))
             else:
                 raw_flags.append(1)
-                raw_flags.append(0)
+                for _ in item0[2]:
+                    raw_flags.append(0)
                 for w in ws:
-                    s = harm_by_w[w][ci][seg_idx]
-                    raw_pts[w].append((round(s[1][0]), round(s[1][1])))
-                    raw_pts[w].append((round(s[2][0]), round(s[2][1])))
+                    item = harm_by_w[w][ci][idx]
+                    raw_pts[w].append((round(item[1][0]), round(item[1][1])))
+                    for q in item[2]:
+                        raw_pts[w].append((round(q[0]), round(q[1])))
 
-        # Remove implied on-curve midpoints where valid in ALL masters simultaneously
+        # Also omit any landmark on-curve point that happens to be an exact midpoint across all masters
         n = len(raw_flags)
         keep = [True] * n
         for i in range(n):
@@ -780,14 +941,14 @@ def contours_to_compact_glyfs(
                     p_prev = raw_pts[w][(i - 1) % n]
                     p_cur = raw_pts[w][i]
                     p_next = raw_pts[w][(i + 1) % n]
-                    mx = (p_prev[0] + p_next[0]) * 0.5
-                    my = (p_prev[1] + p_next[1]) * 0.5
-                    if abs(p_cur[0] - mx) > 0.51 or abs(p_cur[1] - my) > 0.51:
+                    if (
+                        abs(p_cur[0] - (p_prev[0] + p_next[0]) * 0.5) > 0.51
+                        or abs(p_cur[1] - (p_prev[1] + p_next[1]) * 0.5) > 0.51
+                    ):
                         can_omit = False
                         break
                 if can_omit:
                     keep[i] = False
-        # Ensure at least 3 points survive per contour
         if sum(keep) < 3:
             keep = [True] * n
         for i in range(n):
@@ -1003,17 +1164,37 @@ def build_variable_face(
             continue
         harmonized_count += 1
         glyphs_w = contours_to_compact_glyfs(harm_by_w, master_ws)
+        for w in master_ws:
+            glyphs_w[w].recalcBounds(vf["glyf"])
         base_g = glyphs_w[400]
-        base_g.recalcBounds(vf["glyf"])
         vf["glyf"][gn] = base_g
 
-        base_adv = fonts_by_w[400]["hmtx"][gn][0]
-        base_pts = list(base_g.coordinates) + [(0, 0), (base_adv, 0), (0, 0), (0, 0)]
+        # Match exact horizontal placement (lsb == xMin + static shift) across every master.
+        # In TrueType gvar, phantom0 = (xMin - lsb, 0) and phantom1 = (phantom0.x + adv, 0).
+        st400_adv, st400_lsb = fonts_by_w[400]["hmtx"][gn]
+        st400_xmin = fonts_by_w[400]["glyf"][gn].xMin
+        base_lsb = base_g.xMin + (st400_lsb - st400_xmin)
+        vf["hmtx"][gn] = (st400_adv, base_lsb)
+        base_p0x = base_g.xMin - base_lsb
+        base_pts = list(base_g.coordinates) + [
+            (base_p0x, 0),
+            (base_p0x + st400_adv, 0),
+            (0, 0),
+            (0, 0),
+        ]
         end_pts = list(base_g.endPtsOfContours)
         master_coords = []
         for w in master_ws:
-            adv = fonts_by_w[w]["hmtx"][gn][0]
-            pts = list(glyphs_w[w].coordinates) + [(0, 0), (adv, 0), (0, 0), (0, 0)]
+            st_adv, st_lsb = fonts_by_w[w]["hmtx"][gn]
+            st_xmin = fonts_by_w[w]["glyf"][gn].xMin
+            m_lsb = glyphs_w[w].xMin + (st_lsb - st_xmin)
+            m_p0x = glyphs_w[w].xMin - m_lsb
+            pts = list(glyphs_w[w].coordinates) + [
+                (m_p0x, 0),
+                (m_p0x + st_adv, 0),
+                (0, 0),
+                (0, 0),
+            ]
             master_coords.append(GlyphCoordinates(pts))
         tvs = []
         for delta, support in zip(*model.getDeltasAndSupports(master_coords)):
